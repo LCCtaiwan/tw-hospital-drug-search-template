@@ -1,0 +1,303 @@
+name: Refresh TFDA data state
+
+on:
+  schedule:
+    - cron: "23 2 * * 1" # 週一 10:23，仿單與健保
+    - cron: "23 2 * * 0,2-6" # 其餘六天 10:23，只更新健保完整條文
+  workflow_dispatch:
+    inputs:
+      fetch_mode:
+        description: "逐張、日期回補或重查失敗日；排程完成回補後先增量再逐張補齊"
+        required: true
+        default: "per_license"
+        type: choice
+        options:
+          - "per_license"
+          - "date_backfill"
+          - "retry_failed_days"
+      backfill_start_date:
+        description: "首次日期回補的起始日 YYYY-MM-DD；續跑留白或沿用原日"
+        required: false
+        default: ""
+        type: string
+      backfill_skip_to_date:
+        description: "僅未完成回補：明確跳到較晚的 YYYY-MM-DD（留白不跳過）；會記錄略過區間"
+        required: false
+        default: ""
+        type: string
+      max_backfill_windows:
+        description: "日期回補本輪最多幾天（一天一窗）；每天回應上限 256 MiB"
+        required: true
+        default: "1"
+        type: choice
+        options:
+          - "1"
+          - "30"
+          - "100"
+          - "300"
+          - "600"
+      max_items:
+        description: "逐張模式本輪最多查幾張仿單（待補優先）；不限制日期增量回傳筆數"
+        required: true
+        default: "25"
+        type: choice
+        options:
+          - "5"
+          - "25"
+          - "50"
+          - "100"
+          - "500"
+      official_source_mode:
+        description: "九個批次來源：平常沿用已驗證 snapshot；第一次或需要更新時才全部重抓"
+        required: true
+        default: "reuse_existing"
+        type: choice
+        options:
+          - "reuse_existing"
+          - "refresh_all_nine"
+      max_update_windows:
+        description: "增量本輪最多幾天（一天一窗）；每天回傳份數由 TFDA 決定"
+        required: true
+        default: "1"
+        type: choice
+        options:
+          - "1"
+          - "2"
+          - "3"
+      authorization_ack:
+        description: "我確認本輪已獲准下載九來源及執行選定模式與數量的仿單查詢"
+        required: true
+        default: false
+        type: boolean
+      incremental_authorization_ack:
+        description: "日期回補、重查失敗日或增量：我另行獲准執行日期窗，且了解回傳可能超過 25 份"
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: write
+
+concurrency:
+  group: tfda-data-state
+  cancel-in-progress: false
+
+jobs:
+  refresh:
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'schedule' || vars.TFDA_SCHEDULE_AUTHORIZED == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    env:
+      NHI_ONLY: ${{ github.event_name == 'schedule' && github.event.schedule == '23 2 * * 0,2-6' && 'true' || 'false' }}
+      SCHEDULED_RUN: ${{ github.event_name == 'schedule' && 'true' || 'false' }}
+      FETCH_MODE: ${{ github.event_name == 'schedule' && 'per_license' || inputs.fetch_mode }}
+      BACKFILL_START_DATE: ${{ github.event_name == 'schedule' && '' || inputs.backfill_start_date }}
+      BACKFILL_SKIP_TO_DATE: ${{ github.event_name == 'workflow_dispatch' && inputs.backfill_skip_to_date || '' }}
+      MAX_BACKFILL_WINDOWS: ${{ github.event_name == 'schedule' && '1' || inputs.max_backfill_windows }}
+      MAX_ITEMS: ${{ github.event_name == 'schedule' && '500' || inputs.max_items }}
+      MAX_UPDATE_WINDOWS: ${{ github.event_name == 'schedule' && '8' || inputs.max_update_windows }}
+      INCREMENTAL_AUTHORIZATION: ${{ ((github.event_name == 'schedule' && vars.TFDA_SCHEDULE_AUTHORIZED == 'true') || (github.event_name == 'workflow_dispatch' && inputs.incremental_authorization_ack == true)) && 'authorized' || 'not_authorized' }}
+    steps:
+      - name: Initialize runner paths and snapshot ID
+        run: |
+          echo "APP_COPY=$RUNNER_TEMP/tfda-label-search-app" >> "$GITHUB_ENV"
+          echo "SNAPSHOT_ROOT=$RUNNER_TEMP/tfda-official" >> "$GITHUB_ENV"
+          echo "SNAPSHOT_ID=run-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Require explicit TFDA API authorization
+        if: vars.TFDA_API_CALLS_AUTHORIZED != 'true' || (github.event_name == 'schedule' && vars.TFDA_SCHEDULE_AUTHORIZED != 'true') || (github.event_name != 'schedule' && inputs.authorization_ack != true)
+        run: |
+          echo '拒絕下載：需 TFDA_API_CALLS_AUTHORIZED=true；手動須勾選授權，排程另需 TFDA_SCHEDULE_AUTHORIZED=true。'
+          exit 1
+
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7.0.0
+        with:
+          python-version: "3.12"
+
+      - name: Preserve the reviewed application code
+        run: rsync -a --exclude .git ./ "$APP_COPY/"
+
+      - name: Open or initialize the dedicated data branch
+        id: data_branch
+        run: |
+          if git ls-remote --exit-code --heads origin data-state >/dev/null 2>&1; then
+            git fetch origin data-state:data-state
+            git switch data-state
+            echo 'initialized=true' >> "$GITHUB_OUTPUT"
+          else
+            git switch --orphan data-state
+            echo 'initialized=false' >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Require a complete base for the rules-only schedule
+        if: env.NHI_ONLY == 'true'
+        run: |
+          python3 - <<'PY'
+          import json
+          from pathlib import Path
+          if json.loads(Path('data-state-manifest.json').read_text()).get('partial_progress') is not False:
+              raise SystemExit('仿單資料尚未完成，禁止以健保排程發布中途進度')
+          PY
+
+      - name: Select snapshot reuse or authorized scheduled refresh
+        id: source_mode
+        env:
+          REQUESTED_MODE: ${{ github.event_name == 'schedule' && 'reuse_existing' || inputs.official_source_mode }}
+          SCHEDULED: ${{ github.event_name == 'schedule' && env.NHI_ONLY != 'true' && 'true' || 'false' }}
+        run: >-
+          python3 "$APP_COPY/tools/pipeline/refresh_policy.py"
+          --official-dir official/current
+          --requested "$REQUESTED_MODE"
+          --scheduled "$SCHEDULED" >> "$GITHUB_OUTPUT"
+
+      - name: Require all nine sources when initializing data-state
+        if: steps.data_branch.outputs.initialized != 'true' && steps.source_mode.outputs.mode != 'refresh_all_nine'
+        run: |
+          echo '第一次手動建立 data-state，official_source_mode 必須選 refresh_all_nine。'
+          exit 1
+
+      - name: Download and validate all nine official sources
+        if: steps.source_mode.outputs.mode == 'refresh_all_nine'
+        run: >-
+          python3 "$APP_COPY/tools/pipeline/official_snapshot.py"
+          --snapshot-id "$SNAPSHOT_ID"
+          --output-root "$SNAPSHOT_ROOT"
+          --activate
+
+      - name: Replace the candidate official snapshot locally
+        if: steps.source_mode.outputs.mode == 'refresh_all_nine'
+        run: |
+          mkdir -p "${{ runner.temp }}/official-state/raw" official/current
+          rsync -a --delete "$SNAPSHOT_ROOT/snapshots/$SNAPSHOT_ID/raw/" "${{ runner.temp }}/official-state/raw/"
+          cp "$SNAPSHOT_ROOT/snapshots/$SNAPSHOT_ID/manifest.json" "${{ runner.temp }}/official-state/manifest.json"
+          rsync -a --delete "${{ runner.temp }}/official-state/" official/current/
+
+      - name: Revalidate the selected nine-source snapshot before label API calls
+        run: >-
+          python3 "$APP_COPY/tools/pipeline/validate_official_snapshot.py"
+          --source-dir official/current/raw
+          --manifest official/current/manifest.json
+          --max-age-days 14
+          --output "${{ runner.temp }}/official-preflight.json"
+
+      - name: Download and validate NHI rules before label API calls
+        id: nhi_rules
+        run: |
+          if (sudo apt-get update && sudo apt-get install -y poppler-utils &&
+              python3 "$APP_COPY/tools/nhi/update_from_official.py" \
+                --items official/current/raw/nhi_items.raw \
+                --output nhi/rules.json \
+                --status-file "$RUNNER_TEMP/nhi-status.json"); then
+            echo 'exit_code=0' >> "$GITHUB_OUTPUT"
+          else
+            echo "exit_code=$?" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Report NHI update status including failures
+        if: ${{ !cancelled() && steps.nhi_rules.outcome == 'success' }}
+        env:
+          NHI_EXIT_CODE: ${{ steps.nhi_rules.outputs.exit_code }}
+        run: >-
+          python3 "$APP_COPY/tools/nhi/status.py"
+          --result "$RUNNER_TEMP/nhi-status.json"
+          --exit-code "$NHI_EXIT_CODE"
+          --output nhi/status.json
+
+      - name: Build initial labels or fetch bounded incremental windows
+        id: structured_sync
+        if: env.NHI_ONLY != 'true'
+        run: >-
+          python3 "$APP_COPY/tools/pipeline/sync_structured.py"
+          --license-source official/current/raw/licenses.raw
+          --output-dir structured
+          --scheduled "$SCHEDULED_RUN"
+          --fetch-mode "$FETCH_MODE"
+          --backfill-start-date "$BACKFILL_START_DATE"
+          --backfill-skip-to-date "$BACKFILL_SKIP_TO_DATE"
+          --max-backfill-windows "$MAX_BACKFILL_WINDOWS"
+          --max-initial-items "$MAX_ITEMS"
+          --max-update-windows "$MAX_UPDATE_WINDOWS"
+          --incremental-authorization "$INCREMENTAL_AUTHORIZATION"
+          --request-delay 2
+          --report "${{ runner.temp }}/structured-sync.json"
+
+      - name: Validate and describe the new data state
+        id: validate_state
+        if: ${{ !cancelled() && (success() || steps.structured_sync.outputs.partial_progress == 'true') }}
+        env:
+          PARTIAL_PROGRESS: ${{ steps.structured_sync.outputs.partial_progress }}
+        run: |
+          checkpoint_args=()
+          if [ "$NHI_ONLY" = 'true' ]; then
+            checkpoint_args=(--require-incremental --max-incremental-lag-days 14 --max-official-snapshot-age-days 14 --allow-initial-building)
+          elif [ "$PARTIAL_PROGRESS" = 'true' ]; then
+            checkpoint_args=(--checkpoint-report "$RUNNER_TEMP/structured-sync.json")
+          fi
+          python3 "$APP_COPY/tools/pipeline/state_manifest.py" \
+            --official-dir official/current \
+            --structured-dir structured \
+            --nhi-rules nhi/rules.json \
+            --nhi-status nhi/status.json \
+            --output data-state-manifest.json "${checkpoint_args[@]}"
+
+      - name: Commit the complete batch atomically
+        id: commit_state
+        if: ${{ !cancelled() && steps.validate_state.outcome == 'success' }}
+        run: |
+          cp "$APP_COPY/docs/data-state-branch.md" README.md
+          git config user.name github-actions[bot]
+          git config user.email 41898282+github-actions[bot]@users.noreply.github.com
+          git add README.md official structured nhi data-state-manifest.json
+          git commit -m "data: refresh TFDA state run $GITHUB_RUN_ID"
+          git push origin HEAD:data-state
+
+      - name: Add the auditable result to the run summary
+        if: ${{ !cancelled() && steps.commit_state.outcome == 'success' }}
+        run: |
+          echo 'Official source mode: `${{ steps.source_mode.outputs.mode }}`' >> "$GITHUB_STEP_SUMMARY"
+          echo '## Official snapshot preflight' >> "$GITHUB_STEP_SUMMARY"
+          echo '```json' >> "$GITHUB_STEP_SUMMARY"
+          cat "${{ runner.temp }}/official-preflight.json" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          echo '## TFDA data-state manifest' >> "$GITHUB_STEP_SUMMARY"
+          echo '```json' >> "$GITHUB_STEP_SUMMARY"
+          cat data-state-manifest.json >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          if [ "$NHI_ONLY" = 'true' ]; then
+            echo '本次只更新健保完整條文，沿用已驗證的仿單和品項。' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          echo '## Structured-label sync' >> "$GITHUB_STEP_SUMMARY"
+          echo '```json' >> "$GITHUB_STEP_SUMMARY"
+          cat "${{ runner.temp }}/structured-sync.json" >> "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Record immutable scheduled refresh revisions
+        if: github.event_name == 'schedule'
+        env:
+          REFRESH_APP_SHA: ${{ github.sha }}
+        run: |
+          export REFRESH_DATA_SHA="$(git rev-parse HEAD)"
+          python3 - <<'PY'
+          import json, os
+          from pathlib import Path
+          Path(os.environ['RUNNER_TEMP'], 'refresh-revisions.json').write_text(json.dumps({
+              'schema_version': 1,
+              'event': 'schedule',
+              'run_id': os.environ['GITHUB_RUN_ID'],
+              'app_sha': os.environ['REFRESH_APP_SHA'],
+              'data_sha': os.environ['REFRESH_DATA_SHA'],
+          }) + '\n', encoding='utf-8')
+          PY
+
+      - name: Preserve scheduled refresh provenance
+        if: github.event_name == 'schedule'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: scheduled-refresh-revisions
+          path: ${{ runner.temp }}/refresh-revisions.json
+          retention-days: 30

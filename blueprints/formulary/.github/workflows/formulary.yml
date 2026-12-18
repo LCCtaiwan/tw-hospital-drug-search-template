@@ -1,0 +1,115 @@
+name: Private formulary
+on:
+  push:
+    branches: [main]
+    paths: ['inbox/formulary.xlsx']
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: 更新正式私人對照
+        type: boolean
+        default: false
+  schedule:
+    - cron: '37 21 * * *'
+permissions: {}
+concurrency:
+  group: private-formulary
+  cancel-in-progress: false
+jobs:
+  compare:
+    if: >-
+      github.event.repository.private == true && github.repository == '__PRIVATE_REPO__' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' || vars.FORMULARY_LIVE == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    outputs:
+      changed: ${{ steps.report.outputs.changed }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: '3.12'
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: __PUBLIC_REPO__
+          ref: data-state
+          path: public-state
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /data-state-manifest.json
+            /official/current/manifest.json
+            /official/current/raw/licenses.raw
+            /official/current/raw/nhi_items.raw
+            /structured/state.json
+            /nhi/rules.json
+      - run: |
+          python -m pip install --only-binary=:all: -r requirements.txt
+          python -m unittest discover -s tests
+      - name: Install optional Drive reader
+        if: vars.INPUT_SOURCE == 'drive'
+        run: >-
+          python -m pip install --only-binary=:all: 'google-auth[requests]>=2.38,<3'
+      - name: Read only the designated Drive file
+        if: vars.INPUT_SOURCE == 'drive'
+        env:
+          DRIVE_XLSX_ID: ${{ secrets.DRIVE_XLSX_ID }}
+          DRIVE_READER_JSON: ${{ secrets.DRIVE_READER_JSON }}
+        run: python drive_input.py "$RUNNER_TEMP/input.xlsx"
+      - id: report
+        env:
+          INPUT_SOURCE: ${{ vars.INPUT_SOURCE }}
+        run: |
+          set -euo pipefail
+          case "$INPUT_SOURCE" in
+            drive) file="$RUNNER_TEMP/input.xlsx" ;;
+            repository) file=inbox/formulary.xlsx ;;
+            *) echo '請設定 INPUT_SOURCE 為 repository 或 drive'; exit 1 ;;
+          esac
+          python formulary.py --xlsx "$file" --data public-state --out "$RUNNER_TEMP/result"
+          if test -s "$RUNNER_TEMP/result/mapping.csv"; then
+            echo 'changed=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'changed=false' >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        if: steps.report.outputs.changed == 'true'
+        with:
+          name: private-result
+          path: ${{ runner.temp }}/result/
+          retention-days: 7
+          if-no-files-found: error
+  apply:
+    needs: compare
+    if: >-
+      github.event.repository.private == true && github.repository == '__PRIVATE_REPO__' &&
+      github.ref == 'refs/heads/main' && needs.compare.outputs.changed == 'true' &&
+      vars.FORMULARY_LIVE == 'true' && (github.event_name != 'workflow_dispatch' || inputs.apply)
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.sha }}
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name private-result --dir "$RUNNER_TEMP/review"
+          mkdir -p active
+          for item in summary.json mapping.csv; do
+            test -s "$RUNNER_TEMP/review/$item"
+            cp "$RUNNER_TEMP/review/$item" active/
+          done
+          git add -f -- active/summary.json active/mapping.csv
+          if ! git diff --cached --quiet; then
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m "data: verified formulary $GITHUB_RUN_ID"
+            git push origin HEAD:main
+          fi

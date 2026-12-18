@@ -1,0 +1,52 @@
+name: NHI notice review
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 * * * *'
+concurrency:
+  group: private-notices
+  cancel-in-progress: false
+permissions:
+  contents: read
+jobs:
+  monitor:
+    if: >-
+      github.event.repository.private == true && github.repository == '__PRIVATE_REPO__' &&
+      github.ref == 'refs/heads/main' &&
+      (github.event_name == 'workflow_dispatch' || vars.NHI_MONITOR_ENABLED == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Require this hospital's reviewed baseline
+        env:
+          BASE: ${{ vars.NHI_BASELINE_SHA }}
+        run: |
+          test -s active/mapping.csv && test -s active/summary.json || { echo '缺少已確認院內對照'; exit 1; }
+          [[ "$BASE" =~ ^[a-f0-9]{40}$ ]] || { echo '請指定自家公開資料分支已審核的完整 SHA'; exit 1; }
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: __PUBLIC_REPO__
+          ref: ${{ vars.NHI_BASELINE_SHA }}
+          path: baseline
+          sparse-checkout: nhi
+          persist-credentials: false
+      - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97
+        with:
+          python-version: '3.12'
+      - run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y poppler-utils
+          python -m pip install --only-binary=:all: -r requirements.txt
+          python -m unittest discover -s tests
+      - id: check
+        run: python nhi_monitor.py --baseline baseline/nhi/rules.json --out "$RUNNER_TEMP/report"
+      - if: ${{ !cancelled() && steps.check.outcome != 'skipped' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
+        with:
+          name: private-nhi-review
+          path: ${{ runner.temp }}/report/
+          retention-days: 7
+          if-no-files-found: error

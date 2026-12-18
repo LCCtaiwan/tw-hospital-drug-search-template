@@ -16,7 +16,7 @@ __pycache__/
 node_modules/
 test-results/
 playwright-report/
-site/
+/site/
 local/
 dist/
 generated/

@@ -1,0 +1,20 @@
+{
+  "name": "tfda-label-search",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node scripts/build-lookup.mjs",
+    "fixture:capacity": "node scripts/generate-capacity-fixture.mjs",
+    "prepare:e2e": "node scripts/prepare-e2e.mjs",
+    "serve": "python3 -m http.server 8000 --directory site",
+    "test": "npm run validate:synonyms && npm run test:node && npm run test:python",
+    "test:e2e": "playwright test",
+    "validate:synonyms": "node scripts/validate-synonyms.mjs config/synonyms.json",
+    "test:python": "python3 -m unittest discover -s tests -p 'test_*.py' -v",
+    "test:node": "node --test tests/*.test.mjs"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.63.0"
+  }
+}

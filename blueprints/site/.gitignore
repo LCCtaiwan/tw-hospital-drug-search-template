@@ -1,0 +1,57 @@
+# Secrets and local configuration
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Node and Pagefind
+node_modules/
+.npm-cache/
+.pagefind-cache/
+.playwright-cli/
+playwright-report/
+test-results/
+pagefind/
+npm-debug.log*
+
+# Generated builds and local data
+dist/
+site/
+output/
+data/raw/
+data/cache/
+data/releases/
+
+# Local tools
+.DS_Store
+.idea/
+.vscode/
+*.log
+*.tmp
+
+# Interrupted official downloads
+*.part
+
+# No local hospital data in the public project
+*.xlsx
+*.xls
+*.csv
+*.db
+*.sqlite*
+*.p8
+*.pfx
+credentials*.json
+active/
+inbox/

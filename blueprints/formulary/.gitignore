@@ -1,0 +1,15 @@
+.env*
+*.pem
+*.key
+*.p12
+*credentials*.json
+*service-account*.json
+.venv/
+__pycache__/
+*.pyc
+*.xlsx
+!inbox/formulary.xlsx
+local/
+output/
+public-state/
+.DS_Store
