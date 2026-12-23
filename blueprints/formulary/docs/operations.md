@@ -27,3 +27,9 @@
 python formulary.py --xlsx /path/to/list.xlsx --data /path/to/data-state --out local/review-01
 python nhi_monitor.py --baseline /path/to/data-state/nhi/rules.json --out local/notices-01 --bulletin /path/to/index.html --pages /path/to/details
 ```
+
+## 院內章節異動清單
+
+公開站須先成功建立 `nhi/word-history.json` 和 `nhi/versions/`。私人流程會驗證文字指紋、歷史順序、章節差異和末版 Word 指紋，失敗時不取代正式報告。歷史有變更也會重建。試算附件內的 `word-impact.csv` 經核准寫入後可在 `active/` 查看。摘要的 `word_versions` 是歷史版本數。
+
+每組相鄰版本使用本次院內品項回查，並參考上次對照。清單區分章號相符、上下層、僅舊對照及須另查的通則與附表。無章號筆數見 `without_chapter`。第一版只有欄名。未列入不代表不受影響，列入也不代表給付資格有變。公告日和生效日均待藥師核對，勿以版本日期代替。

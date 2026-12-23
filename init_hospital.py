@@ -11,7 +11,7 @@ import tempfile
 ROOT = Path(__file__).resolve().parent
 SHARED = (
     'tools/__init__.py', 'tools/nhi/build_nhi_lookup.py','tools/nhi/update_from_official.py',
-    'tools/nhi/rules_source.json', 'tools/pipeline/__init__.py', 'tools/pipeline/static_release.py',
+    'tools/nhi/word_history.py', 'tools/nhi/rules_source.json', 'tools/pipeline/__init__.py', 'tools/pipeline/static_release.py',
     'tools/pipeline/label_layout.py', 'tools/sources/__init__.py', 'tools/sources/official.py',
     'tools/sources/official_sources.json', 'docs/nhi-port.md',
 )

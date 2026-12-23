@@ -15,6 +15,7 @@ from pathlib import Path
 
 from openpyxl import Workbook, load_workbook
 from tools.nhi.build_nhi_lookup import chapter_tokens, read_rules
+from tools.nhi.word_history import read_history
 from tools.sources.official import decode_rows, official_license_id
 from tools.pipeline.static_release import license_code
 
@@ -162,6 +163,45 @@ def match(rows, raw, licenses, state, chapters, today):
     return results, min(changes).isoformat() if changes else None
 
 
+def write_impact(target, versions, results, previous):
+    """Keep chapter matches in the private report, separate from eligibility."""
+    prior = {}
+    if previous.is_file():
+        with previous.open(encoding='utf-8-sig', newline='') as stream:
+            for row in csv.DictReader(stream):
+                prior[row['批價碼'], row['健保碼']] = chapter_tokens(row['給付章節'])
+    items = [(code, name, key, chapters, chapter_tokens(chapters),
+              prior.get((safe_cell(code), safe_cell(key)), []))
+             for code, name, key, chapters, *_ in results]
+    with target.open('x', encoding='utf-8-sig', newline='') as stream:
+        writer = csv.writer(stream)
+        writer.writerow(['前版','新版','公告日','生效日','變動類型','異動章節','比對結果',
+                         '院內碼','院內藥名','健保碼','現行章節'])
+        for i in range(len(versions)-1, 0, -1):
+            before, after = versions[i-1], versions[i]
+            for change in after['changes']:
+                ch = change['chapter']
+                prefix = [before['version'], after['version'], '待核對', '待核對', change['kind'], ch]
+                if ch in ('通則', '附表'):
+                    writer.writerow(prefix + ['適用範圍需人工核對', '', '', '', ''])
+                    continue
+
+                def related(c):
+                    return (ch.startswith(c + '.') or c.startswith(ch + '.')
+                            or ch == '第' + c.split('.')[0] + '節')
+
+                for code, name, key, chapters, current, old in items:
+                    if ch in current:
+                        reason = '章號相符'
+                    elif any(related(c) for c in current):
+                        reason = '僅上下層，待核對'
+                    elif ch in old or any(related(c) for c in old):
+                        reason = '僅舊對照相符，待核對'
+                    else:
+                        continue
+                    writer.writerow(prefix + [reason, safe_cell(code), safe_cell(name), key, chapters])
+
+
 def build(raw, root, previous, out, today):
     day, rows = workbook(raw, today)
     meta = load(root/'data-state-manifest.json')
@@ -179,6 +219,8 @@ def build(raw, root, previous, out, today):
     rules = read_rules(root/'nhi/rules.json')
     require(rules['meta']['docx_sha256'] == meta['nhi_rules']['docx_sha256'] and
             rules['meta']['version_date'] == meta['nhi_rules_version_date'], '條文版本不一致。')
+    versions, _ = read_history(root/'nhi', rules)
+    require(versions, '缺少 Word 版本紀錄，請先確認公開站已建立基準。')
     inputs = {}
     for key in ('licenses','nhi_items'):
         inputs[key]=(folder/'raw'/(key+'.raw')).read_bytes()
@@ -188,7 +230,8 @@ def build(raw, root, previous, out, today):
     require(state['catalog_hash'] == digest(inputs['licenses']), '仿單與藥證清單版本不符。')
     version = rules['meta']['version_date']
     fingerprint = digest(''.join(digest(x) for x in (raw,*inputs.values(),index,
-                            json.dumps(rules['chapters'],sort_keys=True).encode(),version.encode())).encode())
+                            json.dumps(rules['chapters'],sort_keys=True).encode(), version.encode(),
+                            json.dumps(versions,sort_keys=True).encode())).encode())
     old = previous/'summary.json'
     if old.exists():
         prior = load(old)
@@ -196,6 +239,9 @@ def build(raw, root, previous, out, today):
                 and prior['snapshot_date'] <= stamp.isoformat() and prior['as_of'] <= today.isoformat()
                 and len(rows)*10 >= prior['rows']*9, '日期倒退或品項減少超過一成，保留前版。')
         require(digest((previous/'mapping.csv').read_bytes()) == prior['mapping_sha256'], '前次結果不一致。')
+        if 'impact_sha256' in prior:
+            require(digest((previous/'word-impact.csv').read_bytes()) == prior['impact_sha256'],
+                    '前次異動報告不一致。')
         if prior['input_sha256'] == fingerprint and (not prior['next_review'] or today.isoformat() < prior['next_review']):
             return False
     else:
@@ -209,7 +255,9 @@ def build(raw, root, previous, out, today):
         site = load(HERE/'hospital.json')['site']
         for row in results:
             writer.writerow([safe_cell(x) for x in row] + [day.isoformat(),site+'?q='+row[2]+'&tab=nhi'])
-    summary = dict(rows=len(rows),report_date=day.isoformat(),as_of=today.isoformat(),
+    write_impact(out/'word-impact.csv', versions, results, previous/'mapping.csv')
+    summary = dict(word_versions=len(versions), impact_sha256=digest((out/'word-impact.csv').read_bytes()),
+                   rows=len(rows),report_date=day.isoformat(),as_of=today.isoformat(),
                    snapshot_date=stamp.isoformat(),nhi_version=version,next_review=review,
                    input_sha256=fingerprint,mapping_sha256=digest((out/'mapping.csv').read_bytes()),
                    without_chapter=sum(not r[3] for r in results))

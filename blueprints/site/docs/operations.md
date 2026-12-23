@@ -30,3 +30,21 @@
 ## 復原
 
 先關閉排程與發布變數，確認是否需要在 Actions 取消執行中工作。記錄最後正常的兩個 SHA。查明原因並重新取得院方發布授權後，以手動發布指定正常版本。若舊資料不符合時效或授權檢查，停止並重建，勿略過關卡。禁止強推 data-state。官方 Word 或 PDF 網址若已失效，先到健保署確認新連結後再審查 tools/nhi/rules_source.json。資料使用審查到期需重新核對依據，不能只改日期。
+
+## 更新條文與核對版本
+
+已有完整可用的資料批次且快照未逾期時，可在 Refresh TFDA data state 選 `rules_only`，勾選下載授權。僅下載健保 Word 和 PDF，不查仿單 API。手動執行後仍要另走發布流程。缺少初始資料請先完成首次建立。
+
+Word 和 PDF 各自須有唯一且相符的頁首更新日。兩份檔案可同於前一天製作。若 PDF 檔案日期晚於 Word 修改日、頁首衝突、未來日期、版本倒退、同版換檔或資料完整性異常，請保留前版並查核。不可僅憑檔名修改版本。
+
+核對 data-state 的 `nhi/status.json`、`data-state-manifest.json` 與正式站 `data/release.json`。檢查 `nhi_rules_status`、`nhi_rules_last_checked_at`、`nhi_rules_version_date` 和錯誤訊息。失敗時排程可能仍完成仿單工作。確認 `data/nhi/word-history.json` 末版符合條文版本。首次只有一版，後續才產生差異。從舊系統移轉且沒有歷史時，須先用原本同指紋的 Word 建立基準，不可偽造前版。
+
+## 另行核對公開公告
+
+公開公告由院方審閱後更新，與每日完整條文分開。初始索引核對至 2026-12-18，並非完整公告。確認公告、發文、生效日及後續更正。只將公開資料填入 `config/nhi-notices.json`。官方附件存於庫外，以十位文號數字加 .pdf 命名。人工覆核工具另需 pdfplumber，可在獨立環境使用。
+
+```sh
+python3 tools/nhi/prepare_revisions.py config/nhi-notices.json /path/to/pdfs --reviewed YYYY-MM-DD > ../nhi-candidate.json
+```
+
+逐份核對前後條文、頁碼、跨頁內容、生效日期及指紋。確認正確後才以候選檔替換 `web/nhi-revisions.json`，重新測試並申請發布。格式不合或日期不明時保留原檔。

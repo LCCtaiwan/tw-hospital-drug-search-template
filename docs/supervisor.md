@@ -23,3 +23,9 @@
 依選定的方式替換私人檔案。GitHub 方式會保留原檔歷史，Drive 方式用同一個檔案的新版，無需對外開放連結。兩者的比對結果都會保存在院方私人庫。請看 [清單欄位與上傳操作](../blueprints/formulary/docs/operations.md)。
 
 若需停用，將私人庫 FORMULARY_LIVE 和 NHI_MONITOR_ENABLED 關閉。公開庫另關閉 TFDA_SCHEDULE_AUTHORIZED 和 PUBLICATION_AUTHORIZED。這不會自動撤除已發布網站或中止已執行的工作。
+
+## 如何判斷是否更新成功
+
+1. 到查詢站核對「健保規定版本」。藥品資料擷取時間另列，兩者可能不同。看到失敗提示時，即使工作流程顯示成功也須查核。
+2. 到「健保給付異動」查看相鄰兩版差異。第一版只留基準。公告與實施日期須回查官方文件。
+3. 私人庫完成下一次比對後，下載 `active/word-impact.csv`，搭配 `active/mapping.csv` 與摘要核對。沒有章號、上下層或舊章號相符的品項尤其需要人工檢查。不要把報告貼到公開站。

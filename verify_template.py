@@ -32,6 +32,12 @@ def verify(where):
             s=p.read_text()
             assert 'github.event.repository.private == true' in s and pair['private'] in s
             assert 'repository: '+pair['public'] in s and 'ref: main' not in s
+        sync = (private/'.github/workflows/formulary.yml').read_text()
+        assert '/nhi/word-history.json' in sync and '/nhi/versions/*.txt' in sync
+        assert 'active/word-impact.csv' in sync and 'word-impact.csv; do' in sync
+        assert (site/'tools/nhi/word_history.py').read_bytes() == (private/'tools/nhi/word_history.py').read_bytes()
+        assert not (site/'nhi/versions').exists() and not (site/'data-state-manifest.json').exists()
+        assert not (site/'approved-app.json').exists()
         for p in (site/'.github/workflows').glob('*.yml'):
             s=p.read_text()
             assert pair['private'] not in s and 'DRIVE_' not in s and 'inbox/' not in s

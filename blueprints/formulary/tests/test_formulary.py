@@ -1,3 +1,4 @@
+import csv
 import io
 import json
 from pathlib import Path
@@ -37,6 +38,12 @@ def sources(root):
        'official_url':'https://www.nhi.gov.tw/test','docx_url':'https://www.nhi.gov.tw/test.docx',
        'pdf_url':'https://www.nhi.gov.tw/test.pdf','docx_sha256':'a'*64,'pdf_sha256':'b'*64}
     (root/'nhi/rules.json').write_text(json.dumps({'schema_version':1,'meta':m,'chapters':{'9.69':{'text':'9.69. 測試'}}}))
+    (root/'nhi/versions').mkdir()
+    text = '9.69. 測試'
+    (root/'nhi/versions/2026-12-01.txt').write_text(text)
+    (root/'nhi/word-history.json').write_text(json.dumps([
+        dict(version=m['version_date'], docx_sha256=m['docx_sha256'],
+             text_sha256=f.digest(text.encode()), changes=[])]))
     (root/'structured/state.json').write_text(json.dumps({'catalog_hash':f.digest(licenses),'items':{}}))
     (root/'data-state-manifest.json').write_text(json.dumps({'partial_progress':False,'official_snapshot_id':'test',
         'nhi_rules_status':'ready','nhi_rules':m,'nhi_rules_version_date':m['version_date'],
@@ -70,6 +77,48 @@ class PrivateTests(unittest.TestCase):
             (root/'official/current/raw/nhi_items.raw').write_bytes(b'wrong')
             with self.assertRaises(f.Invalid): f.build(sheet,root,a,root/'c',TODAY)
             self.assertFalse((root/'c').exists())
+
+    def test_history_drives_rebuild_and_rejects_tampering(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            sources(root)
+            a, b = root/'a', root/'b'
+            sheet = make(ROW)
+            f.build(sheet, root, root/'none', a, TODAY)
+            self.assertEqual(len((a/'word-impact.csv').read_text().splitlines()), 1)
+            path = root/'nhi/word-history.json'
+            history = f.load(path)
+            text = '9.69. 前版'
+            (root/'nhi/versions/2026-11-01.txt').write_text(text)
+            history.insert(0, dict(version='2026-11-01', docx_sha256='c'*64,
+                                   text_sha256=f.digest(text.encode()), changes=[]))
+            history[1]['changes'] = [dict(chapter='9.69',kind='修改')]
+            path.write_text(json.dumps(history))
+            self.assertTrue(f.build(sheet, root, a, b, TODAY))
+            self.assertEqual(f.load(b/'summary.json')['word_versions'], 2)
+            with (b/'word-impact.csv').open(encoding='utf-8-sig') as report:
+                row, = csv.DictReader(report)
+            self.assertEqual((row['院內碼'], row['比對結果']), ('RX001', '章號相符'))
+            self.assertEqual([row['公告日'], row['生效日']], ['待核對']*2)
+            history[1]['changes'] = []
+            path.write_text(json.dumps(history))
+            with self.assertRaisesRegex(ValueError, '歷史差異'):
+                f.build(sheet, root, b, root/'bad', TODAY)
+            self.assertFalse((root/'bad').exists())
+
+    def test_impact_scope_and_safe_csv(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            old = root/'mapping.csv'
+            old.write_text('批價碼,健保碼,給付章節\nID,A000000001,9.20\n')
+            changes = [dict(chapter=ch, kind='修改') for ch in ['9.2.1','9.20','9.21','通則']]
+            history = [dict(version='2026-11-01'),dict(version='2026-12-01', changes=changes)]
+            f.write_impact(root/'report.csv', history, [['ID','=test','A000000001','9.2']], old)
+            with (root/'report.csv').open(encoding='utf-8-sig') as report:
+                rows = list(csv.DictReader(report))
+            self.assertEqual([r['比對結果'] for r in rows],
+                             ['僅上下層，待核對','僅舊對照相符，待核對','適用範圍需人工核對'])
+            self.assertEqual(rows[0]['院內藥名'], "'=test")
 
     def test_drive_content_check(self):
         from unittest.mock import MagicMock
